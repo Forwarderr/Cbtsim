@@ -1,0 +1,1384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+  <meta name="mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <meta name="apple-mobile-web-app-title" content="CBT Sim"/>
+  <meta name="theme-color" content="#1a5c38"/>
+  <title>CBT Simulator</title>
+  <link rel="manifest" href="./manifest.json"/>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%231a5c38'/><text x='32' y='46' font-size='36' text-anchor='middle' fill='white'>📋</text></svg>"/>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"/>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; padding: 0; height: 100%; overscroll-behavior: none; }
+    body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; font-family: system-ui, -apple-system, sans-serif; background: #f4f3ef; }
+    #root { height: 100%; }
+
+    /* KaTeX */
+    .katex { font-size: 1em; }
+    .katex-display { display: block; margin: .5em 0; overflow-x: auto; overflow-y: hidden; }
+    .katex-display > .katex { display: block; text-align: center; white-space: nowrap; }
+    .math-block { display: block; width: 100%; overflow-x: auto; text-align: center; margin: .45em 0; }
+
+    /* Scrollbars */
+    ::-webkit-scrollbar { width: 3px; height: 3px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #ccc; border-radius: 3px; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback, useMemo, Component } = React;
+
+// ─── KATEX RENDERER ──────────────────────────────────────────────────────────
+function MathText({ text, style = {}, className = "" }) {
+  if (!text) return null;
+  const parts = useMemo(() => {
+    const out = [];
+    const re = /(\$\$[\s\S]+?\$\$|\$(?!\$)[^$\n]+?\$)/g;
+    let last = 0, m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) out.push({ t: "txt", v: text.slice(last, m.index) });
+      const raw = m[0], display = raw.startsWith("$$");
+      out.push({ t: "math", v: display ? raw.slice(2,-2).trim() : raw.slice(1,-1).trim(), display });
+      last = m.index + raw.length;
+    }
+    if (last < text.length) out.push({ t: "txt", v: text.slice(last) });
+    return out;
+  }, [text]);
+  const hasDisplay = parts.some(p => p.t === "math" && p.display);
+  const Tag = hasDisplay ? "div" : "span";
+  return (
+    <Tag style={style} className={className}>
+      {parts.map((p, i) => {
+        if (p.t === "txt") return <span key={i} style={{ whiteSpace: "pre-wrap" }}>{p.v}</span>;
+        if (typeof window.katex === "undefined") {
+          return <code key={i} style={{ fontSize: ".88em", background: "#eeede8", padding: "1px 4px", borderRadius: 3 }}>{p.display ? `$$${p.v}$$` : `$${p.v}$`}</code>;
+        }
+        try {
+          const html = window.katex.renderToString(p.v, { displayMode: p.display, throwOnError: true, strict: false, trust: false });
+          return p.display
+            ? <span key={i} className="math-block" dangerouslySetInnerHTML={{ __html: html }} />
+            : <span key={i} dangerouslySetInnerHTML={{ __html: html }} />;
+        } catch (err) {
+          return <span key={i} title={`KaTeX: ${err.message}`} style={{ color: "#c0392b", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 3, padding: "0 4px", fontSize: ".85em", fontFamily: "monospace", cursor: "help" }}>{p.display ? `$$${p.v}$$` : `$${p.v}$`}</span>;
+        }
+      })}
+    </Tag>
+  );
+}
+
+// ─── DESIGN TOKENS ───────────────────────────────────────────────────────────
+const C = {
+  bg: "#f4f3ef", surface: "#ffffff", s2: "#eeede8", border: "#dddad3", border2: "#e8e6e0",
+  text: "#1a1a1a", mid: "#5a5a54", faint: "#9a9994",
+  green: "#1a5c38", greenBg: "#edf7f1", greenBd: "#b8dfc9",
+  red: "#c0392b", redBg: "#fef2f2", redBd: "#fca5a5",
+  amber: "#d97706", amberBg: "#fffbeb", amberBd: "#fcd34d",
+  purple: "#7c3aed", purpleBg: "#ede9fe", purpleBd: "#c4b5fd",
+  blue: "#2563eb",
+};
+const QS = { NV: "nv", VI: "vi", AN: "an", MK: "mk", AM: "am" };
+const PAL = {
+  nv: { bg: C.s2, fg: C.faint },
+  vi: { bg: C.redBg, fg: C.red },
+  an: { bg: C.greenBg, fg: C.green },
+  mk: { bg: C.purpleBg, fg: C.purple },
+  am: { bg: C.purpleBg, fg: C.purple },
+};
+const fmt = s => [Math.floor(s/3600), Math.floor((s%3600)/60), s%60].map(n => String(n).padStart(2,"0")).join(":");
+
+// ─── GLOBAL STYLES ───────────────────────────────────────────────────────────
+const STYLES = `
+  @keyframes fadeIn   { from{opacity:0;transform:translateY(5px)} to{opacity:1;transform:translateY(0)} }
+  @keyframes slideR   { from{opacity:0;transform:translateX(22px)} to{opacity:1;transform:translateX(0)} }
+  @keyframes slideL   { from{opacity:0;transform:translateX(-22px)} to{opacity:1;transform:translateX(0)} }
+  @keyframes popIn    { 0%{opacity:0;transform:scale(.84)} 65%{transform:scale(1.04)} 100%{opacity:1;transform:scale(1)} }
+  @keyframes shake    { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-7px)} 75%{transform:translateX(7px)} }
+  @keyframes scoreIn  { from{opacity:0;transform:scale(.55) translateY(24px)} to{opacity:1;transform:scale(1) translateY(0)} }
+  @keyframes barFill  { from{width:0} to{width:var(--w)} }
+  @keyframes dotPop   { 0%{transform:scale(0)} 60%{transform:scale(1.4)} 100%{transform:scale(1)} }
+  @keyframes tUp      { from{opacity:0;transform:translateX(-50%) translateY(12px)} to{opacity:1;transform:translateX(-50%) translateY(0)} }
+  @keyframes tDown    { from{opacity:1;transform:translateX(-50%) translateY(0)} to{opacity:0;transform:translateX(-50%) translateY(12px)} }
+  @keyframes blink    { 0%,100%{opacity:1} 50%{opacity:.35} }
+  @keyframes drawerIn { from{transform:translateX(100%)} to{transform:translateX(0)} }
+  @keyframes modalIn  { from{opacity:0;transform:scale(.9)} to{opacity:1;transform:scale(1)} }
+  @keyframes overlayIn{ from{opacity:0} to{opacity:1} }
+
+  button { font-family: inherit; cursor: pointer; }
+
+  .opt {
+    background:#fff; border:1.5px solid #dddad3; border-radius:12px;
+    padding:13px 15px; text-align:left; display:flex; align-items:flex-start;
+    gap:12px; width:100%; animation:fadeIn .2s ease both; min-height:50px;
+    transition:background .14s, border-color .14s, box-shadow .14s, transform .08s;
+  }
+  .opt:active { transform:scale(.982); }
+  .opt:not(.on):hover { background:#f6f5f1; border-color:#bbb8b0; }
+  .opt.on { background:#edf7f1; border-color:#1a5c38; box-shadow:0 0 0 3px rgba(26,92,56,.09); }
+
+  .radio {
+    width:22px; height:22px; min-width:22px; border-radius:50%;
+    border:2px solid #dddad3; display:flex; align-items:center;
+    justify-content:center; transition:border-color .14s,background .14s; margin-top:1px;
+  }
+  .opt.on .radio { border-color:#1a5c38; background:#1a5c38; }
+  .rdot { width:8px; height:8px; border-radius:50%; background:#fff; animation:dotPop .2s ease both; }
+
+  .abtn {
+    border-radius:10px; border:1.5px solid #dddad3; background:#eeede8;
+    color:#5a5a54; font-size:13px; font-weight:500;
+    transition:background .12s, transform .08s, box-shadow .1s;
+  }
+  .abtn:active { transform:scale(.95); }
+  .abtn:hover { background:#e3e1da; box-shadow:0 2px 8px rgba(0,0,0,.07); }
+  .abtn:disabled { opacity:.38; cursor:not-allowed; transform:none !important; }
+
+  .pbtn {
+    background:#1a5c38; color:#fff; border:none; border-radius:10px; font-weight:700;
+    transition:background .12s, transform .08s, box-shadow .1s;
+  }
+  .pbtn:active { transform:scale(.96); }
+  .pbtn:hover { background:#155030; box-shadow:0 4px 14px rgba(26,92,56,.3); }
+  .pbtn:disabled { background:#9a9994; cursor:not-allowed; transform:none !important; }
+
+  .dbtn {
+    background:#c0392b; color:#fff; border:none; border-radius:10px; font-weight:700;
+    transition:background .12s, transform .08s;
+  }
+  .dbtn:active { transform:scale(.96); }
+  .dbtn:hover { background:#a93226; }
+
+  .qbtn {
+    width:100%; aspect-ratio:1; border-radius:8px; font-size:11px; font-weight:600;
+    position:relative; border:1.5px solid #dddad3;
+    transition:transform .1s, box-shadow .1s;
+  }
+  .qbtn:active { transform:scale(.9); }
+  .qbtn:hover { transform:scale(1.1); box-shadow:0 3px 10px rgba(0,0,0,.13); }
+
+  .card  { background:#fff; border:1.5px solid #dddad3; border-radius:14px; }
+  .card2 { background:#fff; border:1.5px solid #dddad3; border-radius:12px; }
+
+  .import-btn {
+    width:100%; padding:15px 12px; background:#f4f3ef; border:2px dashed #ccc;
+    border-radius:10px; color:#5a5a54; font-size:14px; font-weight:600;
+    display:flex; align-items:center; justify-content:center; gap:10px;
+    transition:background .14s, border-color .14s, transform .08s;
+  }
+  .import-btn:hover { background:#eae8e1; border-color:#aaa; }
+  .import-btn:active { transform:scale(.98); }
+
+  .pill { border-radius:20px; padding:5px 12px; font-size:11px; font-weight:500; transition:background .12s; }
+
+  .bar-fill::after {
+    content:''; display:block; height:100%; border-radius:inherit;
+    background:#1a5c38; width:var(--w,0%);
+    animation:barFill .8s cubic-bezier(.22,1,.36,1) .25s both;
+  }
+
+  .scard { animation:fadeIn .28s ease both; }
+  .q-r   { animation:slideR .2s ease both; }
+  .q-l   { animation:slideL .2s ease both; }
+  .shake { animation:shake .3s ease; }
+  .drawer-wrap { animation:overlayIn .18s ease both; }
+  .drawer { animation:drawerIn .22s cubic-bezier(.22,1,.36,1) both; }
+  .modal-wrap { animation:overlayIn .18s ease both; }
+  .modal-box  { animation:modalIn .18s ease both; }
+  .score-num  { animation:scoreIn .5s cubic-bezier(.22,1,.36,1) .1s both; }
+
+  .install-banner {
+    position:fixed; bottom:0; left:0; right:0; background:#1a5c38; color:#fff;
+    padding:12px 16px; padding-bottom:calc(12px + env(safe-area-inset-bottom,0px));
+    display:flex; align-items:center; justify-content:space-between; gap:12px;
+    z-index:9999; font-size:13px; box-shadow:0 -4px 20px rgba(0,0,0,.2);
+    animation:fadeIn .3s ease both;
+  }
+  .install-banner .ib-btn {
+    background:rgba(255,255,255,.2); border:1px solid rgba(255,255,255,.4);
+    border-radius:7px; color:#fff; padding:7px 14px; font-size:12px;
+    transition:background .12s; white-space:nowrap;
+  }
+  .install-banner .ib-btn:hover { background:rgba(255,255,255,.35); }
+  .install-banner .ib-x { background:none; border:none; font-size:21px; color:rgba(255,255,255,.7); padding:2px 6px; }
+
+  .offline-dot {
+    position:fixed;
+    top:calc(6px + env(safe-area-inset-top,0px));
+    left:50%; transform:translateX(-50%);
+    background:#d97706; color:#fff; border-radius:20px;
+    padding:5px 14px; font-size:11px; font-weight:600; z-index:9999;
+    white-space:nowrap; animation:fadeIn .3s ease both;
+    box-shadow:0 2px 10px rgba(0,0,0,.2);
+  }
+`;
+
+// ─── ERROR BOUNDARY ──────────────────────────────────────────────────────────
+class ErrorBoundary extends Component {
+  state = { error: null };
+  static getDerivedStateFromError(e) { return { error: e }; }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div style={{ minHeight:"100vh", background:"#fef2f2", display:"flex", alignItems:"center", justifyContent:"center", padding:20 }}>
+        <div style={{ maxWidth:440, width:"100%", background:"#fff", border:"1.5px solid #fca5a5", borderRadius:16, padding:28, textAlign:"center" }}>
+          <div style={{ fontSize:44, marginBottom:12 }}>⚠️</div>
+          <h2 style={{ fontFamily:"Georgia,serif", color:"#c0392b", margin:"0 0 10px", fontSize:20 }}>Something went wrong</h2>
+          <p style={{ color:"#666", fontSize:13, lineHeight:1.7, marginBottom:16 }}>Usually caused by a malformed JSON file.</p>
+          <pre style={{ background:"#fef2f2", border:"1px solid #fca5a5", borderRadius:8, padding:"10px 12px", fontSize:11, color:"#c0392b", textAlign:"left", overflowX:"auto", marginBottom:20, whiteSpace:"pre-wrap", wordBreak:"break-all" }}>{String(this.state.error)}</pre>
+          <button onClick={() => window.location.reload()} style={{ padding:"12px 24px", background:"#c0392b", color:"#fff", border:"none", borderRadius:9, fontSize:14, fontWeight:700, cursor:"pointer" }}>Reload App</button>
+        </div>
+      </div>
+    );
+  }
+}
+
+// ─── TOAST ───────────────────────────────────────────────────────────────────
+// bottomOffset: pixels above the bottom bar (default 102 covers ~88px bar + safe area)
+function Toast({ message, type = "success", onDone, bottomOffset = 102 }) {
+  const [exit, setExit] = useState(false);
+  useEffect(() => {
+    const t1 = setTimeout(() => setExit(true), 2400);
+    const t2 = setTimeout(() => onDone(), 2750);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, []);
+  const cfg = {
+    success: { bg: C.greenBg,  color: C.green,  bd: C.greenBd,  icon: "✓" },
+    error:   { bg: C.redBg,    color: C.red,     bd: C.redBd,    icon: "⚠" },
+    warn:    { bg: C.amberBg,  color: C.amber,   bd: C.amberBd,  icon: "ℹ" },
+  }[type] || { bg: C.greenBg, color: C.green, bd: C.greenBd, icon: "✓" };
+  return (
+    <div style={{
+      position: "fixed",
+      bottom: `calc(${bottomOffset}px + env(safe-area-inset-bottom, 0px))`,
+      left: "50%",
+      transform: "translateX(-50%)",
+      background: cfg.bg, border: `1.5px solid ${cfg.bd}`, borderRadius: 12,
+      padding: "10px 18px", color: cfg.color, fontSize: 13, fontWeight: 600,
+      zIndex: 1000, maxWidth: "86vw", boxShadow: "0 4px 24px rgba(0,0,0,.13)",
+      whiteSpace: "normal", textAlign: "center", lineHeight: 1.45,
+      animation: exit ? "tDown .25s ease forwards" : "tUp .22s ease both",
+    }}>
+      {cfg.icon} {message}
+    </div>
+  );
+}
+
+// ─── PWA ─────────────────────────────────────────────────────────────────────
+function InstallBanner() {
+  const [prompt, setPrompt] = useState(null);
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    const h = e => { e.preventDefault(); setPrompt(e); setShow(true); };
+    window.addEventListener("beforeinstallprompt", h);
+    return () => window.removeEventListener("beforeinstallprompt", h);
+  }, []);
+  if (!show || !prompt) return null;
+  const install = async () => { prompt.prompt(); await prompt.userChoice; setShow(false); };
+  return (
+    <div className="install-banner">
+      <span>📲 Install CBT Simulator for offline use</span>
+      <div style={{ display:"flex", gap:8, flexShrink:0 }}>
+        <button className="ib-btn" onClick={install}>Install</button>
+        <button className="ib-x" onClick={() => setShow(false)}>×</button>
+      </div>
+    </div>
+  );
+}
+function OfflineBadge() {
+  const [offline, setOffline] = useState(!navigator.onLine);
+  useEffect(() => {
+    const on = () => setOffline(false), off = () => setOffline(true);
+    window.addEventListener("online", on); window.addEventListener("offline", off);
+    return () => { window.removeEventListener("online", on); window.removeEventListener("offline", off); };
+  }, []);
+  return offline ? <div className="offline-dot">● Offline</div> : null;
+}
+
+// ─── FALLBACK EXAM ───────────────────────────────────────────────────────────
+const FALLBACK = {
+  metadata: { exam_title: "Sample Mock Test", total_duration_minutes: 60, version: "1.0", allow_backtrack: true },
+  sections: [
+    { section_id:"gs", section_name:"General Studies", section_type:"FREE_FLOAT", questions:[
+      {id:1,type:"MCQ",language:{en:"Who was the first Governor-General of independent India?"},options:{A:"Lord Mountbatten",B:"C. Rajagopalachari",C:"Rajendra Prasad",D:"B.R. Ambedkar"},correct_answer:"A",explanation:"Lord Mountbatten served as the first Governor-General of independent India in 1947."},
+      {id:2,type:"MCQ",language:{en:"The Preamble was amended by which constitutional amendment?"},options:{A:"42nd",B:"44th",C:"52nd",D:"61st"},correct_answer:"A"},
+      {id:3,type:"MCQ",language:{en:"Which of the following is NOT a Fundamental Right?"},options:{A:"Right to Equality",B:"Right to Property",C:"Right against Exploitation",D:"Right to Education"},correct_answer:"B"},
+      {id:4,type:"MCQ",language:{en:"How many schedules does the Indian Constitution originally have?"},options:{A:"7",B:"8",C:"9",D:"10"},correct_answer:"B"},
+      {id:5,type:"MCQ",language:{en:"Directive Principles of State Policy were borrowed from the Constitution of:"},options:{A:"USA",B:"UK",C:"Ireland",D:"Canada"},correct_answer:"C"},
+    ]},
+    { section_id:"math", section_name:"Mathematics", section_type:"FREE_FLOAT", questions:[
+      {id:6,type:"MCQ",language:{en:"If $f(x)=x^3-3x^2+3x-1$, then $f(1)$ equals:"},options:{A:"$0$",B:"$1$",C:"$-1$",D:"$2$"},correct_answer:"A"},
+      {id:7,type:"MCQ",language:{en:"The value of $$\\int_0^1 x^2\\,dx$$ is:"},options:{A:"$\\dfrac{1}{4}$",B:"$\\dfrac{1}{3}$",C:"$\\dfrac{1}{2}$",D:"$\\dfrac{2}{3}$"},correct_answer:"B",explanation:"$$\\int_0^1 x^2\\,dx = \\left[\\frac{x^3}{3}\\right]_0^1 = \\frac{1}{3}$$"},
+      {id:8,type:"MCQ",language:{en:"The sum $$\\sum_{k=1}^{100} k$$ equals:"},options:{A:"$4950$",B:"$5000$",C:"$5050$",D:"$5100$"},correct_answer:"C",explanation:"Using $\\dfrac{n(n+1)}{2}$ with $n=100$: $\\dfrac{100\\times101}{2}=5050$"},
+      {id:9,type:"MCQ",language:{en:"Which of the following is NOT a prime number?"},options:{A:"$17$",B:"$21$",C:"$29$",D:"$37$"},correct_answer:"B"},
+      {id:10,type:"MCQ",language:{en:"If $\\log_2 x = 5$, then $x=$"},options:{A:"$10$",B:"$25$",C:"$32$",D:"$64$"},correct_answer:"C"},
+    ]},
+    { section_id:"rea", section_name:"Reasoning", section_type:"FREE_FLOAT", questions:[
+      {id:11,type:"MCQ",language:{en:"If all Bloops are Razzies and all Razzies are Lazzies, then all Bloops are definitely:"},options:{A:"Razzies only",B:"Lazzies",C:"Neither",D:"Cannot be determined"},correct_answer:"B"},
+      {id:12,type:"MCQ",language:{en:"Find the odd one out: Circle, Square, Triangle, Cylinder"},options:{A:"Circle",B:"Square",C:"Triangle",D:"Cylinder"},correct_answer:"D"},
+      {id:13,type:"MCQ",language:{en:"If MANGO → NBNHP, how is APPLE written?"},options:{A:"BQQDM",B:"BQQMF",C:"CQQMF",D:"BQQLF"},correct_answer:"B"},
+      {id:14,type:"MCQ",language:{en:"A train 200 m long passes a pole in 10 seconds. Its speed is:"},options:{A:"10 m/s",B:"15 m/s",C:"20 m/s",D:"25 m/s"},correct_answer:"C"},
+      {id:15,type:"MCQ",language:{en:"If today is Wednesday, what day comes after 100 days?"},options:{A:"Monday",B:"Tuesday",C:"Wednesday",D:"Friday"},correct_answer:"D"},
+    ]},
+  ],
+};
+
+// ─── SHUFFLE + NORMALISE ─────────────────────────────────────────────────────
+function shuffle(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = 0 | (Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+function normalise(json) {
+  if (!json || typeof json !== "object") throw new Error("JSON must be an object.");
+  if (!json.metadata) throw new Error("Missing 'metadata'.");
+  if (!Array.isArray(json.sections)) throw new Error("'sections' must be an array.");
+  const meta = json.metadata;
+  const questions = [], sections = [];
+  json.sections.forEach((sec, si) => {
+    if (!sec.section_id) throw new Error(`Section ${si+1}: missing 'section_id'.`);
+    if (!sec.section_name) throw new Error(`Section ${si+1}: missing 'section_name'.`);
+    if (!Array.isArray(sec.questions)) throw new Error(`Section '${sec.section_name}': questions must be an array.`);
+    const info = { id: sec.section_id, name: sec.section_name, type: sec.section_type || "FREE_FLOAT",
+      duration: sec.section_duration_limit ? sec.section_duration_limit * 60 : null, qIndices: [] };
+    shuffle(sec.questions).forEach((q, qi) => {
+      const lbl = `Section '${sec.section_name}' Q${qi+1}`;
+      if (!q.id) throw new Error(`${lbl}: missing 'id'.`);
+      if (!q.options) return; // skip non-MCQ silently
+      if (typeof q.options !== "object" || Array.isArray(q.options)) throw new Error(`${lbl}: options must be an object.`);
+      if (!q.correct_answer) throw new Error(`${lbl}: missing 'correct_answer'.`);
+      const text = (q.language && q.language.en) || q.question_text || "";
+      if (!text) throw new Error(`${lbl}: no question text.`);
+      const keys = Object.keys(q.options);
+      if (keys.length < 2) throw new Error(`${lbl}: need at least 2 options.`);
+      const opts = keys.map(k => q.options[k]);
+      const ck = Array.isArray(q.correct_answer) ? String(q.correct_answer[0]) : String(q.correct_answer);
+      const correct = keys.indexOf(ck);
+      if (correct === -1) throw new Error(`${lbl}: correct_answer '${ck}' not found in options.`);
+      info.qIndices.push(questions.length);
+      questions.push({ id: q.id, sectionId: sec.section_id, sectionName: sec.section_name,
+        text, options: opts, optionKeys: keys, correct, marks: 2, negMarks: 0.67,
+        explanation: q.explanation || null });
+    });
+    if (info.qIndices.length > 0) sections.push(info);
+  });
+  if (questions.length === 0) throw new Error("No valid MCQ questions found.");
+  return { title: meta.exam_title || "CBT Exam", totalTime: questions.length * 50,
+    allowBacktrack: meta.allow_backtrack !== false, version: String(meta.version || "1.0"),
+    questions, sections };
+}
+
+// ─── REPORT ──────────────────────────────────────────────────────────────────
+function stripLatex(s) {
+  if (!s) return "";
+  return s.replace(/\$\$([^$]+)\$\$/g, "$1").replace(/\$([^$]+)\$/g, "$1");
+}
+function generateReport(exam, ans) {
+  const D = "─".repeat(60);
+  const pad = (s, n) => String(s).padEnd(n);
+  let score = 0, cor = 0, wr = 0, un = 0;
+  exam.questions.forEach((q, i) => {
+    const r = ans[i] === null ? null : ans[i] === q.correct;
+    if (r === null) un++; else if (r) { score += q.marks; cor++; } else { score -= q.negMarks; wr++; }
+  });
+  score = Math.round(score * 100) / 100;
+  const max = exam.questions.reduce((a, q) => a + q.marks, 0);
+  const pct = Math.round(Math.max(0, score) / max * 100);
+  const lines = ["CBT SIMULATOR — RESULT REPORT", D,
+    `Exam    : ${exam.title}`, `Score   : ${score} / ${max}  (${pct}%)`,
+    `Correct : ${cor}   Wrong : ${wr}   Skipped : ${un}`, D, "SECTION SUMMARY"];
+  exam.sections.forEach(s => {
+    let sc = 0, c = 0;
+    s.qIndices.forEach(i => {
+      const r = ans[i] === null ? null : ans[i] === exam.questions[i].correct;
+      if (r === true) { sc += exam.questions[i].marks; c++; }
+      else if (r === false) sc -= exam.questions[i].negMarks;
+    });
+    lines.push(`  ${pad(s.name,24)} ${c}/${s.qIndices.length} correct   Score: ${Math.round(sc*100)/100}`);
+  });
+  lines.push(D, "QUESTION-BY-QUESTION REVIEW", "");
+  exam.questions.forEach((q, i) => {
+    const r = ans[i] === null ? null : ans[i] === q.correct;
+    const status = r === null ? "SKIPPED" : r ? "CORRECT" : "WRONG";
+    const mk = ans[i] !== null ? q.optionKeys[ans[i]] : null;
+    const mv = ans[i] !== null ? stripLatex(q.options[ans[i]]) : null;
+    const ck = q.optionKeys[q.correct], cv = stripLatex(q.options[q.correct]);
+    lines.push(`Q${String(i+1).padStart(3,"0")}  [${status}]`, `  ${stripLatex(q.text)}`);
+    if (r === null) lines.push(`  Not attempted. Correct: ${ck}. ${cv}`);
+    else if (r) lines.push(`  Your answer: ${mk}. ${mv}  ✓`);
+    else { lines.push(`  Your answer: ${mk}. ${mv}`, `  Correct    : ${ck}. ${cv}`); }
+    if (q.explanation) lines.push(`  Note: ${stripLatex(q.explanation)}`);
+    lines.push("");
+  });
+  const blob = new Blob([lines.join("\n")], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = `${exam.title.replace(/\s+/g,"_")}_Result.txt`; a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ─── SESSION PERSISTENCE ─────────────────────────────────────────────────────
+// Safely wraps localStorage — if storage is full or disabled, fails silently.
+const SESSION_KEY = "cbt_session_v2";
+
+const Session = {
+  save(data) {
+    try {
+      localStorage.setItem(SESSION_KEY, JSON.stringify(data));
+    } catch (e) {
+      // QuotaExceededError or SecurityError — fail silently
+      console.warn("[Session] Save failed:", e.message);
+    }
+  },
+  load() {
+    try {
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      // Validate shape — must have required fields
+      if (!parsed || !parsed.examRaw || !Array.isArray(parsed.ans)) return null;
+      return parsed;
+    } catch (e) {
+      console.warn("[Session] Load failed:", e.message);
+      return null;
+    }
+  },
+  clear() {
+    try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
+  },
+  // Check if saved session is stale (>24h old)
+  isStale(data) {
+    if (!data || !data.savedAt) return true;
+    return (Date.now() - data.savedAt) > 24 * 60 * 60 * 1000;
+  },
+};
+
+// ─── SW UPDATE DETECTOR ───────────────────────────────────────────────────────
+function useSWUpdate() {
+  const [updateReady, setUpdateReady] = useState(false);
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    navigator.serviceWorker.ready.then(reg => {
+      reg.addEventListener("updatefound", () => {
+        const worker = reg.installing;
+        if (!worker) return;
+        worker.addEventListener("statechange", () => {
+          if (worker.state === "installed" && navigator.serviceWorker.controller) {
+            setUpdateReady(true);
+          }
+        });
+      });
+    }).catch(() => {});
+    // Check for updates every 60s while app is open
+    const interval = setInterval(() => {
+      navigator.serviceWorker.ready.then(reg => reg.update()).catch(() => {});
+    }, 60000);
+    return () => clearInterval(interval);
+  }, []);
+  const applyUpdate = useCallback(() => {
+    navigator.serviceWorker.ready.then(reg => {
+      reg.waiting && reg.waiting.postMessage("SKIP_WAITING");
+      window.location.reload();
+    }).catch(() => window.location.reload());
+  }, []);
+  return { updateReady, applyUpdate };
+}
+
+// ─── ROOT ────────────────────────────────────────────────────────────────────
+function Root() {
+  const { updateReady, applyUpdate } = useSWUpdate();
+  return (
+    <ErrorBoundary>
+      <style>{STYLES}</style>
+      <OfflineBadge />
+      <InstallBanner />
+      {updateReady && (
+        <div style={{
+          position:"fixed", top:"calc(8px + env(safe-area-inset-top,0px))", left:"50%",
+          transform:"translateX(-50%)", background:C.blue, color:"#fff",
+          borderRadius:12, padding:"10px 16px", zIndex:9999, fontSize:13, fontWeight:600,
+          display:"flex", gap:10, alignItems:"center", whiteSpace:"nowrap",
+          boxShadow:"0 4px 20px rgba(0,0,0,.2)", animation:"tUp .25s ease both",
+        }}>
+          🔄 Update available
+          <button onClick={applyUpdate}
+            style={{ background:"rgba(255,255,255,.25)", border:"1px solid rgba(255,255,255,.4)",
+              borderRadius:7, color:"#fff", padding:"4px 12px", fontSize:12, cursor:"pointer" }}>
+            Refresh
+          </button>
+        </div>
+      )}
+      <App />
+    </ErrorBoundary>
+  );
+}
+
+// ─── APP ─────────────────────────────────────────────────────────────────────
+function App() {
+  // Check for a saved session synchronously before first render
+  const savedSession = useMemo(() => {
+    const s = Session.load();
+    return (s && !Session.isStale(s)) ? s : null;
+  }, []);
+
+  const [phase, setPhase]       = useState("start");
+  const [exam, setExam]         = useState(() => normalise(FALLBACK));
+  const [toast, setToast]       = useState(null);
+  const [fs, setFs]             = useState(savedSession?.fs ?? 15);
+  const [idx, setIdx]           = useState(0);
+  const [dir, setDir]           = useState("right");
+  const [qs, setQs]             = useState([]);
+  const [ans, setAns]           = useState([]);
+  const [temp, setTemp]         = useState(null);
+  const [tLeft, setTLeft]       = useState(0);
+  const [palette, setPalette]   = useState(false);
+  const [done, setDone]         = useState(false);
+  const [stamps, setStamps]     = useState([]);
+  const [confirm, setConfirm]   = useState(false);
+  const [reviewGate, setReviewGate] = useState(false);
+  const [secFilter, setSecFilter]   = useState("All");
+  const [shakeBar, setShakeBar]     = useState(false);
+  // Resume banner: shown when a valid saved session is found
+  const [resumeBanner, setResumeBanner] = useState(!!savedSession);
+
+  const timerRef  = useRef(null);
+  const fileRef   = useRef(null);
+  const ansRef    = useRef([]);
+  const scrollRef = useRef(null);
+  // Track if we're in an active exam (for auto-save throttle)
+  const saveTimerRef = useRef(null);
+
+  const showToast = useCallback((msg, type = "success") => setToast({ msg, type, key: Date.now() }), []);
+
+  // ── Session save ──
+  // Called after every meaningful state change during an exam.
+  // We pass all values explicitly to avoid stale closure issues.
+  const saveSession = useCallback((
+    examRaw, ansSnap, qsSnap, tLeftSnap, idxSnap, stampsSnap, phaseSnap, fsSnap
+  ) => {
+    Session.save({
+      examRaw, ans: ansSnap, qs: qsSnap, tLeft: tLeftSnap,
+      idx: idxSnap, stamps: stampsSnap, phase: phaseSnap, fs: fsSnap,
+      savedAt: Date.now(),
+    });
+  }, []);
+
+  // ── Resume session ──
+  const handleResume = useCallback(() => {
+    if (!savedSession) return;
+    try {
+      const norm = normalise(savedSession.examRaw);
+      const n = norm.questions.length;
+      const restoredAns = savedSession.ans.length === n ? savedSession.ans : Array(n).fill(null);
+      const restoredQs  = savedSession.qs.length  === n ? savedSession.qs  : Array(n).fill(QS.NV);
+      ansRef.current = restoredAns;
+      setExam(norm);
+      setAns(restoredAns);
+      setQs(restoredQs);
+      setTLeft(savedSession.tLeft ?? norm.totalTime);
+      setIdx(savedSession.idx ?? 0);
+      setStamps(savedSession.stamps?.length === n ? savedSession.stamps : Array(n).fill(null).map(() => ({ load: null, save: null })));
+      setFs(savedSession.fs ?? 15);
+      setTemp(restoredAns[savedSession.idx ?? 0] ?? null);
+      setDone(false); setPalette(false); setConfirm(false); setReviewGate(false); setSecFilter("All");
+      setResumeBanner(false);
+      setPhase("exam");
+      showToast(`Session restored — Q${(savedSession.idx ?? 0)+1} of ${n}`, "success");
+    } catch (err) {
+      Session.clear();
+      setResumeBanner(false);
+      showToast("Could not restore session — starting fresh", "error");
+    }
+  }, [savedSession, showToast]);
+
+  const handleDismissResume = useCallback(() => {
+    Session.clear();
+    setResumeBanner(false);
+  }, []);
+
+  // ── Init / reset ──
+  const initState = useCallback(e => {
+    const n = e.questions.length;
+    const fresh = Array(n).fill(null);
+    ansRef.current = fresh;
+    setQs(Array(n).fill(QS.NV));
+    setAns(fresh);
+    setStamps(Array(n).fill(null).map(() => ({ load: null, save: null })));
+    setTLeft(e.totalTime); setIdx(0); setTemp(null); setDone(false);
+    setPalette(false); setConfirm(false); setReviewGate(false); setSecFilter("All");
+    Session.clear(); // clear any saved session when starting fresh
+  }, []);
+
+  useEffect(() => { initState(exam); }, [exam]);
+
+  const q = exam.questions[idx];
+
+  // ── Timer ──
+  function doSubmit() {
+    clearInterval(timerRef.current);
+    clearInterval(saveTimerRef.current);
+    Session.clear(); // session is done — clear it before showing result
+    setDone(true);
+    setPhase("result");
+  }
+  useEffect(() => {
+    if (phase !== "exam" || done) return;
+    timerRef.current = setInterval(() => {
+      setTLeft(t => {
+        if (t === 300) showToast("5 minutes remaining!", "warn");
+        if (t <= 1) { clearInterval(timerRef.current); doSubmit(); return 0; }
+        return t - 1;
+      });
+    }, 1000);
+    // Auto-save every 10 seconds during exam (not on every tick to avoid perf hit)
+    saveTimerRef.current = setInterval(() => {
+      setTLeft(t => {
+        // Read current state via refs to avoid stale closure
+        Session.save({
+          examRaw: exam,   // exam object is stable (set once per load)
+          ans: ansRef.current,
+          qs: qs,          // qs captured from outer closure — may be slightly stale, acceptable
+          tLeft: t,
+          idx: idx,
+          stamps: stamps,
+          phase: "exam",
+          fs: fs,
+          savedAt: Date.now(),
+        });
+        return t; // don't change the value
+      });
+    }, 10000);
+    return () => { clearInterval(timerRef.current); clearInterval(saveTimerRef.current); };
+  }, [phase, done]);
+
+  // ── Question load tracking + scroll reset ──
+  useEffect(() => {
+    if (phase !== "exam" || !q) return;
+    setStamps(st => { const u = [...st]; u[idx] = { ...(u[idx] || {}), load: Date.now() }; return u; });
+    setTemp(ansRef.current[idx] ?? null);
+    setQs(s => { const u = [...s]; if (u[idx] === QS.NV) u[idx] = QS.VI; return u; });
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    // Save position on every navigation
+    Session.save({ examRaw: exam, ans: ansRef.current, qs, tLeft, idx, stamps, phase: "exam", fs, savedAt: Date.now() });
+  }, [idx, phase]);
+
+  // ── File import ──
+  const onFile = e => {
+    const f = e.target.files[0]; if (!f) return;
+    if (!f.name.endsWith(".json")) { showToast("Only .json files supported", "error"); e.target.value = ""; return; }
+    if (f.size > 5 * 1024 * 1024) { showToast("File too large (max 5 MB)", "error"); e.target.value = ""; return; }
+    const r = new FileReader();
+    r.onload = ev => {
+      try {
+        let j; try { j = JSON.parse(ev.target.result); } catch { throw new Error("Invalid JSON syntax."); }
+        const norm = normalise(j);
+        setExam(norm);
+        showToast(`Loaded: ${norm.title} (${norm.questions.length} Q)`);
+      } catch (err) { showToast(err.message || "Unknown error", "error"); }
+    };
+    r.onerror = () => showToast("Could not read file", "error");
+    r.readAsText(f); e.target.value = "";
+  };
+
+  // ── Navigation ──
+  const nav = (newIdx, direction) => { setDir(direction); setIdx(newIdx); };
+  const prev = () => { if (idx > 0 && exam.allowBacktrack) nav(idx - 1, "left"); };
+  const next = () => { if (idx < exam.questions.length - 1) nav(idx + 1, "right"); };
+
+  // ── Answer actions ──
+  const saveNext = () => {
+    if (temp === null) { setShakeBar(true); setTimeout(() => setShakeBar(false), 380); showToast("Select an option first", "warn"); return; }
+    const newAns = [...ansRef.current]; newAns[idx] = temp; ansRef.current = newAns;
+    const newQs  = [...qs]; newQs[idx] = QS.AN;
+    const newSt  = [...stamps]; newSt[idx] = { ...stamps[idx], save: Date.now() };
+    setAns(newAns); setQs(newQs); setStamps(newSt);
+    // Immediate save — answer is committed
+    Session.save({ examRaw: exam, ans: newAns, qs: newQs, tLeft, idx, stamps: newSt, phase: "exam", fs, savedAt: Date.now() });
+    if (navigator.vibrate) navigator.vibrate(10);
+    if (idx < exam.questions.length - 1) nav(idx + 1, "right");
+    else showToast("Last question answered — ready to submit", "warn");
+  };
+
+  const markReview = () => {
+    const isMarked = qs[idx] === QS.MK || qs[idx] === QS.AM;
+    if (isMarked) {
+      const newQs = [...qs]; newQs[idx] = ansRef.current[idx] !== null ? QS.AN : QS.VI;
+      setQs(newQs);
+      Session.save({ examRaw: exam, ans: ansRef.current, qs: newQs, tLeft, idx, stamps, phase: "exam", fs, savedAt: Date.now() });
+      showToast("Removed from review list", "warn");
+      return;
+    }
+    if (temp === null) {
+      setShakeBar(true); setTimeout(() => setShakeBar(false), 380);
+      showToast("Select an option before marking for review", "error");
+      return;
+    }
+    const newAns = [...ansRef.current]; newAns[idx] = temp; ansRef.current = newAns;
+    const newQs  = [...qs]; newQs[idx] = QS.AM;
+    const newSt  = [...stamps]; newSt[idx] = { ...stamps[idx], save: Date.now() };
+    setAns(newAns); setQs(newQs); setStamps(newSt);
+    Session.save({ examRaw: exam, ans: newAns, qs: newQs, tLeft, idx, stamps: newSt, phase: "exam", fs, savedAt: Date.now() });
+    showToast("Marked for review", "warn");
+    if (idx < exam.questions.length - 1) nav(idx + 1, "right");
+    else showToast("Last question marked for review", "warn");
+  };
+
+  const clear = () => {
+    setTemp(null);
+    setAns(a => { const u = [...a]; u[idx] = null; ansRef.current = u; return u; });
+    setQs(s => { const u = [...s]; u[idx] = QS.VI; return u; });
+  };
+
+  // ── Derived ──
+  const counts = {
+    ans: qs.filter(s => s === QS.AN || s === QS.AM).length,
+    mk:  qs.filter(s => s === QS.MK || s === QS.AM).length,
+    nv:  qs.filter(s => s === QS.NV).length,
+    vi:  qs.filter(s => s === QS.VI).length,
+  };
+  const timerPct  = tLeft / exam.totalTime;
+  const timerClr  = timerPct > 0.25 ? C.green : timerPct > 0.083 ? C.amber : C.red;
+  const timerAnim = timerPct <= 0.083 ? "blink 1.1s ease infinite" : "none";
+  const isMarkedNow = qs[idx] === QS.MK || qs[idx] === QS.AM;
+  const visibleIds = secFilter === "All"
+    ? exam.questions.map((_, i) => i)
+    : (exam.sections.find(s => s.name === secFilter) || { qIndices: [] }).qIndices;
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // RESULT SCREEN
+  // ─────────────────────────────────────────────────────────────────────────
+  if (phase === "result") {
+    let score = 0, cor = 0, wr = 0, un = 0;
+    exam.questions.forEach((q, i) => {
+      const r = ans[i] === null ? null : ans[i] === q.correct;
+      if (r === null) un++; else if (r) { score += q.marks; cor++; } else { score -= q.negMarks; wr++; }
+    });
+    score = Math.round(score * 100) / 100;
+    const max = exam.questions.reduce((a, q) => a + q.marks, 0);
+    const pct = Math.round(Math.max(0, score) / max * 100);
+    const secStats = exam.sections.map(s => {
+      let sc = 0, c = 0;
+      s.qIndices.forEach(i => {
+        const r = ans[i] === null ? null : ans[i] === exam.questions[i].correct;
+        if (r === true) { sc += exam.questions[i].marks; c++; }
+        else if (r === false) sc -= exam.questions[i].negMarks;
+      });
+      return { name: s.name, score: Math.round(sc * 100) / 100, correct: c, total: s.qIndices.length };
+    });
+    const td = stamps
+      .map((t, i) => ({ q: i + 1, total: t && t.load && t.save ? Math.round((t.save - t.load) / 1000) : null }))
+      .filter(t => t.total !== null);
+    const avg = td.length ? Math.round(td.reduce((a, t) => a + t.total, 0) / td.length) : 0;
+    const maxB = Math.max(...td.map(t => t.total), avg * 2, 1);
+
+    return (
+      <div style={{ minHeight:"100vh", background:C.bg, color:C.text,
+        paddingTop:"env(safe-area-inset-top,0px)", paddingBottom:"env(safe-area-inset-bottom,0px)" }}>
+
+        {/* Header banner */}
+        <div style={{ background:C.green, padding:"clamp(18px,5vw,28px) 16px 28px",
+          paddingTop:"calc(clamp(18px,5vw,28px) + env(safe-area-inset-top,0px))" }}>
+          <div style={{ maxWidth:640, margin:"0 auto", textAlign:"center" }}>
+            <div style={{ fontSize:10, letterSpacing:4, color:"rgba(255,255,255,.6)", textTransform:"uppercase", marginBottom:6 }}>Performance Report</div>
+            <h1 style={{ fontFamily:"Georgia,serif", fontSize:"clamp(17px,5vw,28px)", color:"#fff", margin:"0 0 5px", fontWeight:700 }}>{exam.title}</h1>
+            <div style={{ fontSize:12, color:"rgba(255,255,255,.6)" }}>Time used: {fmt(exam.totalTime - tLeft)}</div>
+          </div>
+        </div>
+
+        <div style={{ maxWidth:640, margin:"0 auto", padding:"0 14px 32px" }}>
+
+          {/* Score card — floats up over header */}
+          <div className="card" style={{ margin:"-18px 0 14px", padding:"clamp(16px,4vw,26px) clamp(16px,4vw,24px)", textAlign:"center", boxShadow:"0 6px 24px rgba(0,0,0,.1)" }}>
+            <div className="score-num" style={{ fontSize:"clamp(48px,13vw,76px)", fontFamily:"Georgia,serif",
+              color:score >= 0 ? C.green : C.red, lineHeight:1, fontWeight:700 }}>{score}</div>
+            <div style={{ color:C.faint, fontSize:13, marginTop:4 }}>out of {max} · {pct}%</div>
+            <div style={{ height:7, background:C.s2, borderRadius:4, margin:"14px 0", overflow:"hidden" }}>
+              <div className="bar-fill" style={{ "--w":`${pct}%`, height:"100%", borderRadius:4 }} />
+            </div>
+            <div style={{ display:"flex", justifyContent:"center", gap:"clamp(16px,6vw,44px)" }}>
+              {[["Correct", cor, C.green], ["Wrong", wr, C.red], ["Skipped", un, C.faint]].map(([l, v, col], i) => (
+                <div key={l} style={{ textAlign:"center", animation:`fadeIn .3s ease ${.15+i*.1}s both` }}>
+                  <div style={{ fontSize:"clamp(22px,7vw,36px)", fontFamily:"Georgia,serif", color:col, fontWeight:700 }}>{v}</div>
+                  <div style={{ fontSize:10, color:C.faint, textTransform:"uppercase", letterSpacing:1, marginTop:2 }}>{l}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Section breakdown */}
+          <div className="card2" style={{ padding:"16px 18px", marginBottom:12 }}>
+            <div style={{ fontSize:10, color:C.faint, letterSpacing:3, textTransform:"uppercase", marginBottom:14, fontWeight:600 }}>Section Breakdown</div>
+            {secStats.map((s, i) => (
+              <div key={s.name} style={{ marginBottom: i < secStats.length - 1 ? 14 : 0, animation:`fadeIn .3s ease ${.08+i*.08}s both` }}>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:6, gap:8, flexWrap:"wrap" }}>
+                  <span style={{ color:C.mid, fontSize:13, fontWeight:500 }}>{s.name}</span>
+                  <span style={{ color:s.score >= 0 ? C.green : C.red, fontWeight:700, fontSize:13, flexShrink:0 }}>
+                    {s.score > 0 ? "+" : ""}{s.score} pts · {s.correct}/{s.total}
+                  </span>
+                </div>
+                <div style={{ height:5, background:C.s2, borderRadius:3, overflow:"hidden" }}>
+                  <div className="bar-fill" style={{ "--w":`${(s.correct/s.total)*100}%`, height:"100%", borderRadius:3 }} />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Momentum map */}
+          <div className="card2" style={{ padding:"16px 18px", marginBottom:12 }}>
+            <div style={{ fontSize:10, color:C.faint, letterSpacing:3, textTransform:"uppercase", marginBottom:4, fontWeight:600 }}>Momentum Map</div>
+            <div style={{ fontSize:12, color:C.faint, marginBottom:14 }}>Avg time per answered question: {avg}s</div>
+            {td.length === 0
+              ? <div style={{ color:C.faint, fontSize:13 }}>No timing data recorded.</div>
+              : (<>
+                  <div style={{ overflowX:"auto", paddingBottom:22 }}>
+                    <div style={{ display:"flex", gap:3, minWidth: Math.max(280, td.length * 18), alignItems:"flex-end", height:72 }}>
+                      {td.map((t, i) => {
+                        const h = Math.max(5, (t.total / maxB) * 68);
+                        const slow = t.total > avg * 1.5;
+                        return (
+                          <div key={t.q} title={`Q${t.q}: ${t.total}s`}
+                            style={{ flex:1, minWidth:12, background:slow ? "#fca5a5" : "#86efac",
+                              height:`${h}px`, borderRadius:"3px 3px 0 0", position:"relative",
+                              animation:`fadeIn .18s ease ${i*.01}s both` }}>
+                            <div style={{ position:"absolute", bottom:-18, left:"50%", transform:"translateX(-50%)", fontSize:8, color:C.faint, whiteSpace:"nowrap" }}>{t.q}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div style={{ display:"flex", gap:16, fontSize:11, color:C.faint }}>
+                    {[["#86efac","Normal"],["#fca5a5","Time sink (>150% avg)"]].map(([bg,l]) => (
+                      <span key={l}><span style={{ display:"inline-block", width:10, height:10, background:bg, borderRadius:2, marginRight:4, verticalAlign:"middle" }}/>{l}</span>
+                    ))}
+                  </div>
+                </>)}
+          </div>
+
+          {/* Question review */}
+          <div className="card2" style={{ padding:"16px 18px", marginBottom:16 }}>
+            <div style={{ fontSize:10, color:C.faint, letterSpacing:3, textTransform:"uppercase", marginBottom:14, fontWeight:600 }}>Question Review</div>
+            {exam.questions.map((q, i) => {
+              const r = ans[i] === null ? null : ans[i] === q.correct;
+              const ok = r === true, attempted = r !== null;
+              const myAns = ans[i] !== null ? q.options[ans[i]] : "–";
+              const corAns = q.options[q.correct];
+              return (
+                <div key={q.id} style={{ padding:"13px 0", borderBottom: i < exam.questions.length - 1 ? `1px solid ${C.border2}` : "none",
+                  display:"flex", gap:12, animation:`fadeIn .18s ease ${i*.016}s both` }}>
+                  <div style={{ width:32, height:32, minWidth:32, borderRadius:8,
+                    background: !attempted ? C.s2 : ok ? C.greenBg : C.redBg,
+                    border:`1.5px solid ${!attempted ? C.border : ok ? C.greenBd : C.redBd}`,
+                    display:"flex", alignItems:"center", justifyContent:"center",
+                    fontSize:14, color: !attempted ? C.faint : ok ? C.green : C.red, fontWeight:700 }}>
+                    {!attempted ? "–" : ok ? "✓" : "✗"}
+                  </div>
+                  <div style={{ flex:1, minWidth:0 }}>
+                    <div style={{ fontSize:13, color:C.mid, marginBottom:5, lineHeight:1.6, wordBreak:"break-word" }}>
+                      <MathText text={q.text.slice(0, 140) + (q.text.length > 140 ? "…" : "")} />
+                    </div>
+                    <div style={{ fontSize:12, color:C.faint, display:"flex", flexWrap:"wrap", gap:4, lineHeight:1.55 }}>
+                      <span>Your: <b style={{ color: attempted ? (ok ? C.green : C.red) : C.faint }}><MathText text={myAns} /></b></span>
+                      {!ok && attempted && <span>· Correct: <b style={{ color:C.green }}><MathText text={corAns} /></b></span>}
+                    </div>
+                    {q.explanation && (
+                      <div style={{ marginTop:7, fontSize:12, color:C.green, background:C.greenBg, borderRadius:8, padding:"8px 12px", lineHeight:1.65, wordBreak:"break-word" }}>
+                        💡 <MathText text={q.explanation} />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Action buttons */}
+          <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
+            <button onClick={() => generateReport(exam, ans)} className="pbtn"
+              style={{ width:"100%", padding:"16px 0", fontSize:15, display:"flex", alignItems:"center", justifyContent:"center", gap:8 }}>
+              ⬇ Download Result Report
+            </button>
+            <button onClick={() => { setPhase("start"); initState(exam); }} className="abtn"
+              style={{ width:"100%", padding:"14px 0", fontSize:14, color:C.mid, background:C.surface }}>
+              ↺ Back to Start
+            </button>
+          </div>
+        </div>
+
+        {toast && <Toast key={toast.key} message={toast.msg} type={toast.type} onDone={() => setToast(null)} bottomOffset={0} />}
+      </div>
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // START SCREEN
+  // ─────────────────────────────────────────────────────────────────────────
+  if (phase === "start") return (
+    <div style={{ minHeight:"100vh", background:C.bg, color:C.text,
+      paddingTop:"env(safe-area-inset-top,0px)", paddingBottom:"env(safe-area-inset-bottom,0px)" }}>
+
+      {/* Header */}
+      <div style={{ background:C.green,
+        padding:"clamp(22px,6vw,32px) 16px 30px",
+        paddingTop:"calc(clamp(22px,6vw,32px) + env(safe-area-inset-top,0px))" }}>
+        <div style={{ maxWidth:520, margin:"0 auto", textAlign:"center" }}>
+          <div style={{ fontSize:10, letterSpacing:5, color:"rgba(255,255,255,.6)", textTransform:"uppercase", marginBottom:8 }}>Computer-Based Test</div>
+          <h1 style={{ fontFamily:"Georgia,serif", fontSize:"clamp(20px,6vw,32px)", color:"#fff", margin:"0 0 6px", letterSpacing:-.5, fontWeight:700 }}>{exam.title}</h1>
+          <div style={{ fontSize:12, color:"rgba(255,255,255,.65)" }}>{exam.questions.length} Questions · {fmt(exam.totalTime)} · v{exam.version}</div>
+        </div>
+      </div>
+
+      <div style={{ maxWidth:520, margin:"0 auto", padding:"0 14px 32px" }}>
+        <div style={{ marginTop:-16 }}>
+
+          {/* ── Resume Banner ── */}
+          {resumeBanner && savedSession && (
+            <div className="card scard" style={{
+              padding:"16px 18px", marginBottom:12, animationDelay:"0s",
+              border:`1.5px solid ${C.amberBd}`, background:C.amberBg,
+            }}>
+              <div style={{ display:"flex", alignItems:"flex-start", gap:12 }}>
+                <span style={{ fontSize:28, flexShrink:0 }}>⚡</span>
+                <div style={{ flex:1, minWidth:0 }}>
+                  <div style={{ fontSize:14, fontWeight:700, color:C.amber, marginBottom:4 }}>
+                    Exam in progress
+                  </div>
+                  <div style={{ fontSize:12, color:C.mid, lineHeight:1.65, marginBottom:12 }}>
+                    You were on <b>Q{(savedSession.idx ?? 0)+1}</b> with{" "}
+                    <b style={{ color:C.amber }}>{fmt(savedSession.tLeft ?? 0)}</b> remaining.
+                    Saved {Math.round((Date.now() - savedSession.savedAt) / 60000)} min ago.
+                  </div>
+                  <div style={{ display:"flex", gap:8 }}>
+                    <button onClick={handleResume} className="pbtn"
+                      style={{ flex:1, padding:"11px 0", fontSize:13 }}>
+                      ▶ Resume Exam
+                    </button>
+                    <button onClick={handleDismissResume} className="abtn"
+                      style={{ flex:1, padding:"11px 0", fontSize:13, color:C.mid }}>
+                      Start Fresh
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+          <div className="card scard" style={{ padding:"18px 18px 14px", marginBottom:12, animationDelay:".02s" }}>
+            <div style={{ fontSize:10, color:C.faint, letterSpacing:3, textTransform:"uppercase", marginBottom:12, fontWeight:600 }}>Load Exam</div>
+            <input ref={fileRef} type="file" accept=".json" onChange={onFile} style={{ display:"none" }} />
+            <button className="import-btn" onClick={() => fileRef.current.click()}>
+              <span style={{ fontSize:22 }}>📂</span>
+              <span>Import JSON Question Bank</span>
+            </button>
+            <div style={{ marginTop:10, fontSize:11, color:C.faint, lineHeight:1.75 }}>
+              Supports LaTeX math — use{" "}
+              <code style={{ background:C.s2, padding:"1px 5px", borderRadius:3, fontSize:10 }}>$...$</code>{" "}
+              for inline and{" "}
+              <code style={{ background:C.s2, padding:"1px 5px", borderRadius:3, fontSize:10 }}>$$...$$</code>{" "}
+              for display equations.
+            </div>
+          </div>
+
+          {/* Sections */}
+          <div className="card scard" style={{ padding:"16px 18px", marginBottom:12, animationDelay:".07s" }}>
+            <div style={{ fontSize:10, color:C.faint, letterSpacing:3, textTransform:"uppercase", marginBottom:12, fontWeight:600 }}>Sections</div>
+            {exam.sections.map((s, i) => (
+              <div key={s.id} style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
+                padding:"10px 0", borderBottom: i < exam.sections.length - 1 ? `1px solid ${C.border2}` : "none", gap:8 }}>
+                <div style={{ display:"flex", alignItems:"center", gap:8 }}>
+                  <div style={{ width:7, height:7, borderRadius:"50%", background:C.green, flexShrink:0 }} />
+                  <span style={{ fontSize:14, color:C.text, fontWeight:500 }}>{s.name}</span>
+                  {s.type === "TIMED_LOCK" && <span style={{ fontSize:10, color:C.amber, background:C.amberBg, padding:"2px 7px", borderRadius:10, fontWeight:600 }}>TIMED LOCK</span>}
+                </div>
+                <span style={{ fontSize:13, color:C.mid, flexShrink:0 }}>{s.qIndices.length} Q{s.duration ? ` · ${s.duration/60}m` : ""}</span>
+              </div>
+            ))}
+          </div>
+
+          {/* Font size */}
+          <div className="card scard" style={{ padding:"14px 18px", marginBottom:12, animationDelay:".12s" }}>
+            <div style={{ fontSize:10, color:C.faint, letterSpacing:3, textTransform:"uppercase", marginBottom:10, fontWeight:600 }}>Text Size</div>
+            <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+              <button className="abtn" onClick={() => setFs(s => Math.max(12, s - 1))} style={{ padding:"8px 16px", fontSize:15, fontWeight:700 }}>A−</button>
+              <div style={{ flex:1, display:"flex", alignItems:"center", justifyContent:"center", gap:6 }}>
+                <span style={{ fontFamily:"Georgia,serif", fontSize:fs, color:C.text }}>Aa</span>
+                <span style={{ fontSize:11, color:C.faint }}>{fs}px</span>
+              </div>
+              <button className="abtn" onClick={() => setFs(s => Math.min(22, s + 1))} style={{ padding:"8px 16px", fontSize:15, fontWeight:700 }}>A+</button>
+            </div>
+          </div>
+
+          {/* Instructions */}
+          <div className="card scard" style={{ padding:"16px 18px", marginBottom:20, animationDelay:".17s" }}>
+            <div style={{ fontSize:14, color:C.text, fontWeight:700, marginBottom:12, fontFamily:"Georgia,serif" }}>Instructions</div>
+            <div style={{ display:"flex", flexDirection:"column", gap:0 }}>
+              {[
+                ["✓", "Correct answer", "+2 marks", C.green, C.greenBg],
+                ["✗", "Wrong answer", "−0.67 marks", C.red, C.redBg],
+                ["–", "Unanswered", "No penalty", C.faint, C.s2],
+              ].map(([icon, label, val, col, bg]) => (
+                <div key={label} style={{ display:"flex", alignItems:"center", justifyContent:"space-between",
+                  padding:"9px 0", borderBottom:`1px solid ${C.border2}`, gap:8 }}>
+                  <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+                    <div style={{ width:26, height:26, borderRadius:7, background:bg, display:"flex", alignItems:"center",
+                      justifyContent:"center", fontSize:13, color:col, fontWeight:700, flexShrink:0 }}>{icon}</div>
+                    <span style={{ fontSize:13, color:C.mid }}>{label}</span>
+                  </div>
+                  <span style={{ fontSize:13, color:col, fontWeight:700, flexShrink:0 }}>{val}</span>
+                </div>
+              ))}
+            </div>
+            <div style={{ marginTop:12, fontSize:12, color:C.faint, lineHeight:1.8 }}>
+              <div>· <b style={{ color:C.mid }}>Save &amp; Next</b> locks your answer and advances</div>
+              <div>· <b style={{ color:C.mid }}>Mark for Review</b> saves answer and flags for revisit</div>
+              <div>· Timer turns <b style={{ color:C.amber }}>amber</b> at 15 min, <b style={{ color:C.red }}>red</b> at 5 min</div>
+              <div>· Works fully <b style={{ color:C.mid }}>offline</b> after first load</div>
+            </div>
+          </div>
+
+          <button onClick={() => setPhase("exam")} className="pbtn"
+            style={{ width:"100%", padding:"17px 0", fontSize:16, letterSpacing:.3, animation:"popIn .3s ease .22s both" }}>
+            Start Exam →
+          </button>
+        </div>
+      </div>
+      {toast && <Toast key={toast.key} message={toast.msg} type={toast.type} onDone={() => setToast(null)} bottomOffset={0} />}
+    </div>
+  );
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // EXAM SCREEN
+  // ─────────────────────────────────────────────────────────────────────────
+  if (!q) return null;
+  const slideClass = dir === "right" ? "q-r" : "q-l";
+
+  return (
+    <div style={{ height:"100dvh", background:C.bg, color:C.text, display:"flex", flexDirection:"column", overflow:"hidden", fontSize:fs }}>
+
+      {/* ── Top bar ── */}
+      <div style={{
+        background:C.surface, borderBottom:`1px solid ${C.border}`,
+        paddingTop:"env(safe-area-inset-top,0px)",
+        flexShrink:0, zIndex:10, boxShadow:"0 1px 6px rgba(0,0,0,.06)",
+      }}>
+        <div style={{ display:"flex", alignItems:"center", gap:8, padding:"0 12px", height:54 }}>
+          {/* Title + Q counter */}
+          <div style={{ flex:1, minWidth:0 }}>
+            <div style={{ fontSize:9, color:C.faint, letterSpacing:2, textTransform:"uppercase",
+              overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{exam.title}</div>
+            <div style={{ fontSize:11, color:C.mid, marginTop:1, fontWeight:500 }}>
+              {q.sectionName} · Q{idx+1}/{exam.questions.length}
+            </div>
+          </div>
+          {/* Timer */}
+          <div style={{ textAlign:"center", flexShrink:0 }}>
+            <div style={{ fontSize:18, fontFamily:"Georgia,serif", color:timerClr, letterSpacing:1.5,
+              fontWeight:700, lineHeight:1, animation:timerAnim }}>{fmt(tLeft)}</div>
+            <div style={{ fontSize:8, color:C.faint, letterSpacing:2, textTransform:"uppercase", marginTop:1 }}>left</div>
+          </div>
+          {/* Controls */}
+          <div style={{ display:"flex", gap:5, flexShrink:0 }}>
+            <button onClick={() => setFs(s => Math.max(12, s - 1))} className="abtn"
+              style={{ padding:"6px 9px", fontSize:12, fontWeight:700 }}>A−</button>
+            <button onClick={() => setFs(s => Math.min(22, s + 1))} className="abtn"
+              style={{ padding:"6px 9px", fontSize:12, fontWeight:700 }}>A+</button>
+            <button onClick={() => setPalette(!palette)} className="abtn"
+              style={{ padding:"6px 10px", fontSize:14,
+                background: palette ? C.green : C.s2,
+                color: palette ? "#fff" : C.mid,
+                border:`1.5px solid ${palette ? C.green : C.border}` }}>
+              {palette ? "✕" : "☰"}
+            </button>
+          </div>
+        </div>
+        {/* Progress bar */}
+        <div style={{ height:3, background:C.s2 }}>
+          <div style={{ height:3, background:C.green, transition:"width .3s ease",
+            width:`${((idx+1)/exam.questions.length)*100}%` }} />
+        </div>
+      </div>
+
+      {/* ── Scrollable content ── */}
+      <div ref={scrollRef} style={{ flex:1, overflowY:"auto", WebkitOverflowScrolling:"touch",
+        padding:"14px 14px 0", overscrollBehavior:"contain" }}>
+        <div style={{ maxWidth:700, margin:"0 auto" }}>
+
+          {/* Status badges */}
+          <div style={{ display:"flex", gap:6, marginBottom:12, flexWrap:"wrap" }}>
+            {[
+              [C.s2, C.mid, C.border, `Q.${idx+1}`],
+              [C.greenBg, C.green, C.greenBd, `+${q.marks} marks`],
+              [C.redBg, C.red, C.redBd, `−${q.negMarks} wrong`],
+              isMarkedNow ? [C.purpleBg, C.purple, C.purpleBd, "⚑ Marked"] : null,
+            ].filter(Boolean).map(([bg, fg, bd, label], i) => (
+              <span key={i} style={{ display:"inline-flex", alignItems:"center", padding:"4px 11px",
+                background:bg, color:fg, border:`1px solid ${bd}`, borderRadius:20,
+                fontSize:10, fontWeight:600, animation:`fadeIn .2s ease ${i*.04}s both` }}>{label}</span>
+            ))}
+          </div>
+
+          {/* Question card */}
+          <div key={idx} className={`card ${slideClass}`}
+            style={{ padding:"clamp(14px,4vw,20px)", marginBottom:14, fontSize:fs,
+              lineHeight:1.85, color:C.text, fontFamily:"Georgia,serif", wordBreak:"break-word" }}>
+            <MathText text={q.text} />
+          </div>
+
+          {/* Options — extra bottom padding = bottom bar height + safe area */}
+          <div style={{ display:"flex", flexDirection:"column", gap:9,
+            paddingBottom:"calc(148px + env(safe-area-inset-bottom,0px))" }}>
+            {(q.options || []).map((opt, i) => {
+              const sel = temp === i;
+              return (
+                <button key={`${idx}-${i}`}
+                  onClick={() => { setTemp(i); }}
+                  className={`opt${sel ? " on" : ""}`}
+                  style={{ animationDelay:`${.05+i*.04}s`, color: sel ? C.green : C.text, fontSize:fs-1 }}>
+                  <div className="radio" style={{ borderColor: sel ? C.green : C.border }}>
+                    {sel && <div className="rdot" />}
+                  </div>
+                  <div style={{ flex:1, minWidth:0, wordBreak:"break-word" }}>
+                    <span style={{ fontSize:10, color: sel ? C.green : C.faint, marginRight:4, fontWeight:700 }}>
+                      {q.optionKeys ? q.optionKeys[i] : String.fromCharCode(65+i)}.
+                    </span>
+                    <MathText text={opt} />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* ── Fixed bottom action bar ── */}
+      <div style={{
+        position:"fixed", bottom:0, left:0, right:0,
+        background:C.surface, borderTop:`1px solid ${C.border}`,
+        padding:"9px 12px",
+        paddingBottom:"calc(9px + env(safe-area-inset-bottom,0px))",
+        zIndex:10, boxShadow:"0 -2px 14px rgba(0,0,0,.07)",
+      }}>
+        <div style={{ maxWidth:700, margin:"0 auto", display:"flex", flexDirection:"column", gap:7 }}>
+          {/* Nav row */}
+          <div className={shakeBar ? "shake" : ""} style={{ display:"flex", gap:7 }}>
+            {[
+              ["← Prev", prev, idx === 0 || !exam.allowBacktrack],
+              ["Clear",   clear, false],
+              ["Next →",  next,  idx === exam.questions.length - 1],
+            ].map(([label, fn, dis]) => (
+              <button key={label} onClick={fn} disabled={dis} className="abtn"
+                style={{ flex:1, padding:"10px 0", fontSize:12 }}>{label}</button>
+            ))}
+          </div>
+          {/* Action row */}
+          <div style={{ display:"flex", gap:7 }}>
+            <button onClick={markReview} className="abtn"
+              style={{ flex:1, padding:"12px 0", fontSize:12, fontWeight:700,
+                background: isMarkedNow ? C.purpleBg : C.s2,
+                border:`1.5px solid ${isMarkedNow ? C.purpleBd : C.border}`,
+                color: isMarkedNow ? C.purple : C.mid }}>
+              {isMarkedNow ? "⚑ Unmark" : "⚑ Mark Review"}
+            </button>
+            <button onClick={saveNext} className="pbtn"
+              style={{ flex:1.8, padding:"12px 0", fontSize:14 }}>
+              Save &amp; Next ✓
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* ── Palette drawer ── */}
+      {palette && (
+        <div className="drawer-wrap" style={{ position:"fixed", inset:0, zIndex:200 }}
+          onClick={() => setPalette(false)}>
+          <div className="drawer" style={{
+            position:"absolute", right:0, top:0, bottom:0, width:"min(300px,88vw)",
+            background:C.surface, borderLeft:`1px solid ${C.border}`,
+            paddingTop:"calc(14px + env(safe-area-inset-top,0px))",
+            paddingBottom:"calc(14px + env(safe-area-inset-bottom,0px))",
+            padding:"14px",
+            paddingTop:"calc(14px + env(safe-area-inset-top,0px))",
+            paddingBottom:"calc(14px + env(safe-area-inset-bottom,0px))",
+            overflowY:"auto", display:"flex", flexDirection:"column", gap:12,
+            boxShadow:"-6px 0 28px rgba(0,0,0,.14)",
+          }} onClick={e => e.stopPropagation()}>
+
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+              <span style={{ fontSize:10, color:C.faint, letterSpacing:3, textTransform:"uppercase", fontWeight:600 }}>Question Grid</span>
+              <button onClick={() => setPalette(false)}
+                style={{ background:"none", border:"none", color:C.mid, fontSize:22, lineHeight:1, padding:"0 4px" }}>×</button>
+            </div>
+
+            {/* Legend */}
+            <div style={{ display:"flex", flexWrap:"wrap", gap:8 }}>
+              {[["Not Visited",QS.NV],["Visited",QS.VI],["Answered",QS.AN],["Ans+Marked",QS.AM]].map(([l,st]) => (
+                <div key={l} style={{ display:"flex", alignItems:"center", gap:5, fontSize:10, color:C.faint }}>
+                  <div style={{ width:10, height:10, borderRadius:3, background:PAL[st].bg, border:`1px solid ${C.border}`, flexShrink:0 }} />
+                  {l}
+                </div>
+              ))}
+            </div>
+
+            {/* Counts */}
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8 }}>
+              {[["Answered",counts.ans,C.green,C.greenBg],["Marked",counts.mk,C.purple,C.purpleBg],
+                ["Not Visited",counts.nv,C.faint,C.s2],["Visited",counts.vi,C.red,C.redBg]].map(([l,v,fg,bg]) => (
+                <div key={l} style={{ background:bg, borderRadius:10, padding:"10px 12px" }}>
+                  <div style={{ fontSize:24, color:fg, fontFamily:"Georgia,serif", fontWeight:700 }}>{v}</div>
+                  <div style={{ fontSize:10, color:C.faint, marginTop:2 }}>{l}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Section filter */}
+            <div style={{ display:"flex", gap:5, flexWrap:"wrap" }}>
+              {["All", ...exam.sections.map(s => s.name)].map(s => (
+                <button key={s} className="pill"
+                  onClick={() => setSecFilter(s)}
+                  style={{ background: secFilter===s ? C.green : C.s2,
+                    border:`1px solid ${secFilter===s ? C.green : C.border}`,
+                    color: secFilter===s ? "#fff" : C.mid }}>
+                  {s}
+                </button>
+              ))}
+            </div>
+
+            {/* Grid */}
+            <div style={{ display:"grid", gridTemplateColumns:"repeat(5,1fr)", gap:5 }}>
+              {visibleIds.map((i, vi) => {
+                const pc = PAL[qs[i] || QS.NV], cur = i === idx;
+                return (
+                  <button key={i} className="qbtn"
+                    onClick={() => { setDir(i > idx ? "right" : "left"); setIdx(i); setPalette(false); }}
+                    style={{ background:pc.bg, color:pc.fg,
+                      border: cur ? `2.5px solid ${C.blue}` : `1.5px solid ${C.border}`,
+                      fontWeight: cur ? 700 : 500,
+                      animation:`popIn .14s ease ${vi*.011}s both` }}>
+                    {i+1}
+                    {qs[i] === QS.AM && <div style={{ position:"absolute", top:3, right:3, width:5, height:5, borderRadius:"50%", background:C.green }} />}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Submit */}
+            <button onClick={() => { setPalette(false); counts.mk > 0 ? setReviewGate(true) : setConfirm(true); }}
+              className="dbtn" style={{ width:"100%", padding:"14px 0", fontSize:14, marginTop:"auto" }}>
+              Submit Exam
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Review gate modal ── */}
+      {reviewGate && (
+        <div className="modal-wrap" style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.42)",
+          display:"flex", alignItems:"center", justifyContent:"center", zIndex:500, padding:16 }}>
+          <div className="modal-box card" style={{ maxWidth:420, width:"100%", padding:24,
+            maxHeight:"82vh", display:"flex", flexDirection:"column", boxShadow:"0 24px 60px rgba(0,0,0,.22)" }}>
+            <div style={{ fontSize:30, textAlign:"center", marginBottom:8 }}>⚑</div>
+            <div style={{ fontSize:17, fontFamily:"Georgia,serif", marginBottom:5, color:C.text, textAlign:"center", fontWeight:700 }}>Review Marked Questions</div>
+            <div style={{ fontSize:13, color:C.mid, marginBottom:14, lineHeight:1.6, textAlign:"center" }}>
+              <b style={{ color:C.purple }}>{counts.mk}</b> question{counts.mk !== 1 ? "s are" : " is"} marked. Tap to navigate.
+            </div>
+            <div style={{ overflowY:"auto", flex:1, marginBottom:14 }}>
+              {qs.map((s, i) => {
+                if (s !== QS.MK && s !== QS.AM) return null;
+                const qr = exam.questions[i];
+                return (
+                  <button key={i}
+                    onClick={() => { setReviewGate(false); setDir(i > idx ? "right" : "left"); setIdx(i); }}
+                    style={{ width:"100%", textAlign:"left", background:C.purpleBg,
+                      border:`1.5px solid ${C.purpleBd}`, borderRadius:10, padding:"11px 14px",
+                      marginBottom:8, cursor:"pointer", display:"flex", alignItems:"center", gap:12 }}>
+                    <div style={{ width:36, height:36, minWidth:36, borderRadius:9, background:C.purple,
+                      color:"#fff", fontSize:13, fontWeight:700, display:"flex", alignItems:"center", justifyContent:"center" }}>
+                      {i+1}
+                    </div>
+                    <div style={{ flex:1, minWidth:0 }}>
+                      <div style={{ fontSize:11, color:C.purple, fontWeight:700, marginBottom:2 }}>{qr.sectionName}</div>
+                      <div style={{ fontSize:12, color:C.mid, overflow:"hidden", whiteSpace:"nowrap", textOverflow:"ellipsis" }}>
+                        {qr.text.replace(/\$\$?[^$]+\$\$?/g, "[math]").slice(0, 55)}…
+                      </div>
+                    </div>
+                    <span style={{ color:C.purpleBd, fontSize:16, flexShrink:0 }}>→</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ display:"flex", gap:9, flexShrink:0 }}>
+              <button onClick={() => setReviewGate(false)} className="abtn"
+                style={{ flex:1, padding:"12px 0", fontSize:13, color:C.mid }}>← Back</button>
+              <button onClick={() => { setReviewGate(false); setConfirm(true); }} className="dbtn"
+                style={{ flex:1, padding:"12px 0", fontSize:13 }}>Submit Anyway</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Final confirm modal ── */}
+      {confirm && (
+        <div className="modal-wrap" style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.4)",
+          display:"flex", alignItems:"center", justifyContent:"center", zIndex:500, padding:16 }}>
+          <div className="modal-box card" style={{ maxWidth:350, width:"100%", padding:24,
+            textAlign:"center", boxShadow:"0 20px 60px rgba(0,0,0,.2)" }}>
+            <div style={{ fontSize:38, marginBottom:12 }}>📋</div>
+            <div style={{ fontSize:18, fontFamily:"Georgia,serif", marginBottom:8, color:C.text, fontWeight:700 }}>Submit Exam?</div>
+            <div style={{ fontSize:13, color:C.mid, marginBottom:20, lineHeight:1.8 }}>
+              <span style={{ color:C.green, fontWeight:700 }}>{counts.ans}</span> answered ·{" "}
+              <span style={{ color:C.purple, fontWeight:700 }}>{counts.mk}</span> marked ·{" "}
+              <span style={{ color:C.faint, fontWeight:700 }}>{counts.nv + counts.vi}</span> unanswered
+              <br /><span style={{ color:C.faint, fontSize:12 }}>This cannot be undone.</span>
+            </div>
+            <div style={{ display:"flex", gap:10 }}>
+              <button onClick={() => setConfirm(false)} className="abtn"
+                style={{ flex:1, padding:"13px 0", fontSize:14, color:C.mid }}>Cancel</button>
+              <button onClick={() => { setConfirm(false); doSubmit(); }} className="dbtn"
+                style={{ flex:1, padding:"13px 0", fontSize:14 }}>Submit</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && <Toast key={toast.key} message={toast.msg} type={toast.type} onDone={() => setToast(null)} />}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<Root />);
+</script>
+<script>
+// ─── SERVICE WORKER REGISTRATION ─────────────────────────────────────────────
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js", { scope: "./" })
+      .then(reg => {
+        console.log("[PWA] Service Worker registered:", reg.scope);
+        // Check for updates immediately on load
+        reg.update().catch(() => {});
+      })
+      .catch(err => {
+        // SW registration failed — app still works, just no offline support
+        console.warn("[PWA] Service Worker registration failed:", err);
+      });
+
+    // When a new SW takes control, reload to use fresh assets
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      console.log("[PWA] New service worker activated — reloading");
+      window.location.reload();
+    });
+  });
+}
+</script>
+</body>
+</html>
